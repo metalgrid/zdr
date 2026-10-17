@@ -107,8 +107,21 @@ the normal prompt follows.
 
 ## pam-bindings 0.1.1 notes
 
-- `PamHandle::get_user` exists; there are no dedicated `get_service` /
-  `get_tty` / `get_rhost` methods. Use the generic
+- **Do not use `PamHandle::get_user`. It is memory-unsafe and, in
+  release builds, catastrophically wrong.** Its implementation
+  passes the address of an immutable local (`let ptr = null_mut();
+  pam_get_user(self, &ptr, ..)`) to libpam — undefined behaviour.
+  Debug builds happen to work; release builds let the optimizer fold
+  the null check, so `get_user` returns `Err(PAM_SUCCESS)`, and
+  `pam_try!` turns that into an instant `PAM_SUCCESS` with **no
+  authentication at all**. This shipped in zdr briefly: every
+  `pamtester` run "succeeded" instantly with no camera, no daemon
+  traffic, and no password. Read the user via
+  `pamh.get_item::<pam::items::User>()` instead — `get_item` uses a
+  correctly mutable pointer. See the comment at the call site in
+  `src/lib.rs`.
+- There are no dedicated `get_service` / `get_tty` / `get_rhost`
+  methods. Use the generic
   `pamh.get_item::<pam::items::{Service, Tty, RHost}>()`, which wraps
   `pam_get_item` — that is what this module does.
 - Setting `PAM_AUTHTOK` needs no direct FFI and no new dependency:
@@ -123,13 +136,9 @@ the normal prompt follows.
 
 ## Status
 
-Unit-tested pure pieces only: label sanitizer, yes-parser, outcome
-parser, the `decide()` mapping, `mode=` argument parsing, and the
-exhaustive `decide_mode()` mapping. **Live integration is untested**:
-this module has not been run against a live PAM stack
-(`pamtester`/`sudo`) or a live daemon implementing the contract above.
-In particular, live `PAM_AUTHTOK` propagation — `pam_unix`
-`try_first_pass` accepting the deposited token and downstream consumers
-such as `pam_kpxcd` unlocking from it — needs the owner's `pamtester`
-run with a purpose-built test service after the daemon and PAM lanes
-merge. Do not install or enable it based on this lane alone.
+In daily use on the author's machine (`sudo` and polkit, decide mode),
+and live-verified through `pamtester`, including `mode=authtok`:
+`pam_unix` with `try_first_pass` accepted the TPM-released token with
+no password prompt (2026-10-15). Pure pieces stay unit-tested: label
+sanitizer, yes-parser, outcome parser, the `decide()` mapping, `mode=`
+argument parsing, and the exhaustive `decide_mode()` mapping.
