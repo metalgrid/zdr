@@ -10,10 +10,17 @@ cd packaging/arch
 makepkg -si
 ```
 
-For local development builds, makepkg builds committed code only.
-Point the PKGBUILD `source` at your checkout
-(`git+file:///path/to/zdr#branch=master`), commit your changes, then
-build as above.
+The package version is `r<commit-count>.<short-hash>` of the checkout used for the build. Arch epoch `1` makes these builds newer than `0.1.0-2`.
+
+To build committed local `master` without installing, use a separate build directory. This keeps makepkg's version update out of the tracked recipe:
+
+```sh
+# From the project root:
+repo=$PWD
+builddir=$(mktemp -d)
+cp packaging/arch/{PKGBUILD,zdr.install} "$builddir/"
+(cd "$builddir" && ZDR_GIT_URL="file://$repo" makepkg)
+```
 
 The build needs network access. Cargo downloads crates, and the `ort`
 crate downloads a prebuilt ONNX Runtime.
