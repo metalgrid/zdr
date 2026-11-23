@@ -121,6 +121,12 @@ pub struct Consent {
     pending_by_user: HashMap<String, String>,
     cooldown_until: HashMap<String, Instant>,
     agents: HashMap<u32, Agent>,
+    /// Login-greeter consent connection. Before login no per-user
+    /// session agent can exist, so the greeter (already trusted with
+    /// typed passwords) may answer for `greeter_services` requests.
+    greeter: Option<Agent>,
+    greeter_uid: Option<u32>,
+    greeter_services: Vec<String>,
     ttl: Duration,
     cooldown: Duration,
 }
@@ -142,21 +148,45 @@ impl Consent {
             pending_by_user: HashMap::new(),
             cooldown_until: HashMap::new(),
             agents: HashMap::new(),
+            greeter: None,
+            greeter_uid: None,
+            greeter_services: vec!["greetd".to_string()],
             ttl,
             cooldown,
         }
     }
 
+    /// Configure the greeter agent identity. `None` (or an empty
+    /// service list) disables the greeter channel and authorization.
+    pub fn set_greeter(&mut self, uid: Option<u32>, services: Vec<String>) {
+        self.greeter_uid = uid;
+        self.greeter_services = services;
+        if self.greeter_uid.is_none() {
+            self.greeter = None;
+        }
+    }
+
+    fn greeter_may_answer(&self, service: &str) -> bool {
+        self.greeter.is_some()
+            && self
+                .greeter_services
+                .iter()
+                .any(|allowed| allowed == service)
+    }
+
     /// Record (or replace) the agent connection for `uid`. One agent per
-    /// uid; a new connection from the same uid replaces the old one.
+    /// uid; a new connection from the same uid replaces the old one. The
+    /// configured greeter uid registers into the greeter slot instead.
     pub fn register_agent(&mut self, sender: &str, uid: u32) {
-        self.agents.insert(
+        let agent = Agent {
+            sender: sender.to_string(),
             uid,
-            Agent {
-                sender: sender.to_string(),
-                uid,
-            },
-        );
+        };
+        if self.greeter_uid == Some(uid) {
+            self.greeter = Some(agent);
+        } else {
+            self.agents.insert(uid, agent);
+        }
     }
 
     pub fn has_agent_for_uid(&self, uid: u32) -> bool {
@@ -185,8 +215,12 @@ impl Consent {
         if self.pending_by_user.contains_key(user) {
             return Err(ConsentError::Busy);
         }
+        // A per-user session agent always wins. The greeter agent only
+        // covers its configured login services, where no session agent
+        // for the target user can be running yet.
         let channel = match user_uid {
             Some(uid) if self.has_agent_for_uid(uid) => Channel::Agent,
+            _ if self.greeter_may_answer(service) => Channel::Agent,
             _ => Channel::Terminal,
         };
         let req = Request {
@@ -205,8 +239,9 @@ impl Consent {
         Ok(channel)
     }
 
-    /// Record a decision. Only uid 0, or the registered agent connection
-    /// for the request user's uid, may respond.
+    /// Record a decision. Only uid 0, the registered agent connection
+    /// for the request user's uid, or the registered greeter connection
+    /// for one of its configured login services, may respond.
     pub fn respond(
         &mut self,
         request_id: &str,
@@ -249,6 +284,16 @@ impl Consent {
     fn authorized_to_respond(&self, req: &Request, caller: &Caller) -> bool {
         if caller.uid == 0 {
             return true;
+        }
+        // The exact registered greeter connection may answer requests
+        // for its configured login services, for any target user. The
+        // approval only opens the camera; the face match still decides.
+        if self.greeter_may_answer(&req.service) {
+            if let Some(agent) = &self.greeter {
+                if agent.sender == caller.sender && agent.uid == caller.uid {
+                    return true;
+                }
+            }
         }
         let Some(req_uid) = req.user_uid else {
             return false;
@@ -562,6 +607,107 @@ mod tests {
         assert_eq!(
             c.respond("nope", true, &root(), now),
             Err(ConsentError::Unknown)
+        );
+    }
+
+    const GREETER_UID: u32 = 961;
+
+    fn greeter() -> Caller {
+        Caller {
+            sender: ":1.7".into(),
+            uid: GREETER_UID,
+        }
+    }
+
+    fn setup_greeter() -> (Consent, Instant) {
+        let (mut c, now) = setup();
+        c.set_greeter(Some(GREETER_UID), vec!["greetd".to_string()]);
+        c.register_agent(":1.7", GREETER_UID);
+        (c, now)
+    }
+
+    #[test]
+    fn greeter_agent_answers_greetd_requests_for_any_user() {
+        let (mut c, now) = setup_greeter();
+        // No per-user agent for alice: the greeter provides the channel.
+        let ch = c
+            .begin("id1", "alice", Some(UID), "greetd", "tty1", "login", now)
+            .expect("begin");
+        assert_eq!(ch, Channel::Agent);
+        c.respond("id1", true, &greeter(), now).expect("respond");
+        assert_eq!(
+            c.outcome("id1", now).expect("outcome"),
+            Some(Outcome::Approved)
+        );
+        assert!(c.take_for_verify("id1", now).is_ok());
+    }
+
+    #[test]
+    fn greeter_agent_cannot_answer_other_services() {
+        let (mut c, now) = setup_greeter();
+        // sudo keeps the terminal channel even with a greeter present.
+        let ch = c
+            .begin("id1", "alice", Some(UID), "sudo", "tty1", "true", now)
+            .expect("begin");
+        assert_eq!(ch, Channel::Terminal);
+        assert_eq!(
+            c.respond("id1", true, &greeter(), now),
+            Err(ConsentError::AccessDenied)
+        );
+        c.respond("id1", true, &root(), now).expect("root respond");
+    }
+
+    #[test]
+    fn greeter_respond_requires_exact_connection() {
+        let (mut c, now) = setup_greeter();
+        c.begin("id1", "alice", Some(UID), "greetd", "tty1", "login", now)
+            .expect("begin");
+        // Same greeter uid, different connection: not the greeter agent.
+        let impostor = Caller {
+            sender: ":1.8".into(),
+            uid: GREETER_UID,
+        };
+        assert_eq!(
+            c.respond("id1", true, &impostor, now),
+            Err(ConsentError::AccessDenied)
+        );
+        // The target user on some other connection cannot answer either.
+        assert_eq!(
+            c.respond("id1", true, &agent(), now),
+            Err(ConsentError::AccessDenied)
+        );
+        c.respond("id1", false, &greeter(), now).expect("greeter");
+        assert_eq!(
+            c.outcome("id1", now).expect("outcome"),
+            Some(Outcome::Denied)
+        );
+    }
+
+    #[test]
+    fn greeter_disabled_without_uid_or_services() {
+        let (mut c, now) = setup();
+        c.register_agent(":1.7", GREETER_UID);
+        // No greeter configured: register_agent is an ordinary per-user
+        // agent for uid 961, useless for alice's greetd request.
+        let ch = c
+            .begin("id1", "alice", Some(UID), "greetd", "tty1", "login", now)
+            .expect("begin");
+        assert_eq!(ch, Channel::Terminal);
+        assert_eq!(
+            c.respond("id1", true, &greeter(), now),
+            Err(ConsentError::AccessDenied)
+        );
+        c.cancel("id1");
+        // Configured uid but an empty service list disables it too.
+        c.set_greeter(Some(GREETER_UID), Vec::new());
+        c.register_agent(":1.7", GREETER_UID);
+        let ch = c
+            .begin("id2", "alice", Some(UID), "greetd", "tty1", "login", now)
+            .expect("begin");
+        assert_eq!(ch, Channel::Terminal);
+        assert_eq!(
+            c.respond("id2", true, &greeter(), now),
+            Err(ConsentError::AccessDenied)
         );
     }
 }

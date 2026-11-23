@@ -33,3 +33,12 @@
 
 # Path to the SFace face-recognition ONNX model.
 #sface = "/usr/share/zdr/models/face_recognition_sface_2021dec.onnx"
+
+# Login-greeter consent agent. Before login no per-user session agent
+# can run, so an agent registered by this account (the display
+# manager's greeter user) may answer consent for the PAM services in
+# greeter_services. Its approval only opens the camera; the face
+# match still decides. Set greeter_user = "" or greeter_services = []
+# to disable. The greeter account must exist at daemon startup.
+#greeter_user = "greeter"
+#greeter_services = ["greetd"]

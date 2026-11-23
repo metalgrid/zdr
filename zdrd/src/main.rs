@@ -58,6 +58,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cfg.tpm_pcrs.as_str()
         }
     );
+    eprintln!(
+        "zdrd:   greeter-user: {}",
+        if cfg.greeter_user.is_empty() {
+            "(disabled)"
+        } else {
+            cfg.greeter_user.as_str()
+        }
+    );
+    eprintln!("zdrd:   greeter-services: {:?}", cfg.greeter_services);
     if !seal::valid_pcrs(&cfg.tpm_pcrs) {
         return Err(Box::<dyn std::error::Error>::from(crate::error::DaemonError::Invalid(
             format!(
@@ -86,11 +95,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.threshold,
         cfg.require_ir,
     );
-    let svc = Authenticator::with_sealer(
+    let mut svc = Authenticator::with_sealer(
         Arc::new(verifier),
         cfg.auth_dir.clone(),
         Arc::new(seal::PasswordSealer::new(cfg.tpm_pcrs.clone())),
     );
+    svc.configure_greeter(&cfg.greeter_user, cfg.greeter_services.clone());
     let _conn = zbus::connection::Builder::system()?
         .name("org.zdr.Authenticator")?
         .serve_at("/org/zdr/Authenticator", svc)?

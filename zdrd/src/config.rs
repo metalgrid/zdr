@@ -18,6 +18,8 @@ pub const DEFAULT_AUTH_DIR: &str = "/var/lib/zdr";
 pub const DEFAULT_THRESHOLD: f32 = 0.363;
 pub const DEFAULT_REQUIRE_IR: bool = true;
 pub const DEFAULT_TPM_PCRS: &str = "7";
+pub const DEFAULT_GREETER_USER: &str = "greeter";
+pub const DEFAULT_GREETER_SERVICES: [&str; 1] = ["greetd"];
 
 /// Parsed `/etc/zdr/zdrd.toml`. Every key is optional; `None` means
 /// "not set in the file". Unknown keys are rejected so typos fail
@@ -33,6 +35,8 @@ pub struct FileConfig {
     pub yunet: Option<PathBuf>,
     pub sface: Option<PathBuf>,
     pub tpm_pcrs: Option<String>,
+    pub greeter_user: Option<String>,
+    pub greeter_services: Option<Vec<String>>,
 }
 
 /// Load the config file. Missing file => `Ok(None)`; present but
@@ -73,6 +77,13 @@ pub struct ResolvedConfig {
     /// Default `"7"`; empty string means no PCR binding (the
     /// `--tpm2-pcrs` flag is omitted — see `seal` module docs).
     pub tpm_pcrs: String,
+    /// Login-greeter account whose registered agent may answer consent
+    /// for `greeter_services` requests (no per-user session agent exists
+    /// before login). Empty string disables the greeter agent entirely.
+    pub greeter_user: String,
+    /// PAM services the greeter agent may answer for. An empty list
+    /// disables the greeter channel and its respond authorization.
+    pub greeter_services: Vec<String>,
 }
 
 /// The camera spec before detection: `Some(path)` for an explicit
@@ -126,6 +137,16 @@ impl ResolvedConfig {
                 .tpm_pcrs
                 .clone()
                 .unwrap_or_else(|| DEFAULT_TPM_PCRS.to_string()),
+            greeter_user: file
+                .greeter_user
+                .clone()
+                .unwrap_or_else(|| DEFAULT_GREETER_USER.to_string()),
+            greeter_services: file.greeter_services.clone().unwrap_or_else(|| {
+                DEFAULT_GREETER_SERVICES
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            }),
         }
     }
 
@@ -174,6 +195,24 @@ mod tests {
         assert_eq!(r.yunet, PathBuf::from(DEFAULT_YUNET));
         assert_eq!(r.sface, PathBuf::from(DEFAULT_SFACE));
         assert_eq!(r.tpm_pcrs, DEFAULT_TPM_PCRS);
+        assert_eq!(r.greeter_user, DEFAULT_GREETER_USER);
+        assert_eq!(r.greeter_services, vec!["greetd".to_string()]);
+    }
+
+    #[test]
+    fn greeter_keys_from_file_including_disabled() {
+        let file: FileConfig =
+            toml::from_str("greeter_user = \"gdm\"\ngreeter_services = [\"gdm\", \"greetd\"]\n")
+                .expect("parse file config");
+        let r = ResolvedConfig::resolve(&args(), &file, &detected());
+        assert_eq!(r.greeter_user, "gdm");
+        assert_eq!(r.greeter_services, vec!["gdm".to_string(), "greetd".into()]);
+        // Empty user / empty service list are meaningful: feature off.
+        let file: FileConfig =
+            toml::from_str("greeter_user = \"\"\ngreeter_services = []\n").expect("parse empty");
+        let r = ResolvedConfig::resolve(&args(), &file, &detected());
+        assert_eq!(r.greeter_user, "");
+        assert!(r.greeter_services.is_empty());
     }
 
     #[test]

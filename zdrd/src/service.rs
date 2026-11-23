@@ -256,6 +256,10 @@ pub struct Authenticator {
     verifier: Arc<dyn Verifier>,
     auth_dir: PathBuf,
     sealer: Arc<PasswordSealer>,
+    /// Resolved uid of the configured login-greeter account, if any.
+    /// Used for greeter-only read methods; the consent machine keeps
+    /// its own copy for channel/respond decisions.
+    greeter_uid: Option<u32>,
 }
 
 impl Authenticator {
@@ -270,6 +274,31 @@ impl Authenticator {
             verifier,
             auth_dir,
             sealer,
+            greeter_uid: None,
+        }
+    }
+
+    /// Enable the login-greeter consent agent for `user` (resolved via
+    /// /etc/passwd) covering `services`. An empty user name, an unknown
+    /// user, or an empty service list leaves the feature disabled.
+    pub fn configure_greeter(&mut self, user: &str, services: Vec<String>) {
+        let uid = if user.is_empty() || services.is_empty() {
+            None
+        } else {
+            uid_for_user(user)
+        };
+        match uid {
+            Some(uid) => eprintln!(
+                "zdrd: greeter agent enabled user={user} uid={uid} services={services:?}"
+            ),
+            None if !user.is_empty() && !services.is_empty() => eprintln!(
+                "zdrd: greeter agent disabled: no passwd entry for user={user}"
+            ),
+            None => eprintln!("zdrd: greeter agent disabled"),
+        }
+        self.greeter_uid = uid;
+        if let Ok(mut consent) = self.consent.lock() {
+            consent.set_greeter(uid, services);
         }
     }
 
@@ -797,8 +826,13 @@ impl Authenticator {
     ) -> Result<(), AuthError> {
         let who = caller(conn, &header).await?;
         self.lock_consent()?.register_agent(&who.sender, who.uid);
+        let kind = if self.greeter_uid == Some(who.uid) {
+            "greeter agent"
+        } else {
+            "agent"
+        };
         eprintln!(
-            "zdrd: agent registered sender={} uid={}",
+            "zdrd: {kind} registered sender={} uid={}",
             who.sender, who.uid
         );
         Ok(())
@@ -1033,6 +1067,28 @@ impl Authenticator {
     #[zbus(out_args("has"))]
     async fn has_sealed_password(&self, user: &str) -> bool {
         crate::seal::has_sealed_password(&self.auth_dir, user)
+    }
+
+    /// Whether `user` has any face templates. Existence only, like
+    /// `HasSealedPassword`, but restricted to root and the configured
+    /// greeter uid: the login screen uses it to offer face sign-in
+    /// only to enrolled users, and random callers gain nothing from
+    /// probing other users' enrollment. Never opens a camera.
+    #[zbus(out_args("has"))]
+    async fn has_templates(
+        &self,
+        user: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<bool, AuthError> {
+        let who = caller(conn, &header).await?;
+        if who.uid != 0 && self.greeter_uid != Some(who.uid) {
+            return Err(AuthError::AccessDenied(format!(
+                "caller uid {} may not probe enrollment",
+                who.uid
+            )));
+        }
+        Ok(template_info_for(&self.auth_dir, user).0 > 0)
     }
 
     /// Step 15: CaptureVerify plus TPM-sealed password release.
