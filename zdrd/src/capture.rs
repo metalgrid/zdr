@@ -211,9 +211,16 @@ pub fn capture_ir(path: &str) -> Result<GrayImage> {
 }
 
 pub fn capture_paired(rgb_path: &str, ir_path: &str) -> Result<PairedCapture> {
-    let rgb = capture_rgb(rgb_path)?;
-    let ir = capture_ir(ir_path)?;
-    Ok(PairedCapture { rgb, ir })
+    // The RGB and IR sensors are independent device nodes; capture both
+    // in parallel so total warm-up time is the slower sensor, not the sum.
+    std::thread::scope(|s| {
+        let rgb = s.spawn(|| capture_rgb(rgb_path));
+        let ir = s.spawn(|| capture_ir(ir_path));
+        let (rgb, ir) = (rgb.join(), ir.join());
+        let rgb = rgb.map_err(|_| DaemonError::Invalid("RGB capture thread panicked".into()))??;
+        let ir = ir.map_err(|_| DaemonError::Invalid("IR capture thread panicked".into()))??;
+        Ok(PairedCapture { rgb, ir })
+    })
 }
 
 /// Replicate a grayscale image into 3 RGB channels (for SFace on IR).
