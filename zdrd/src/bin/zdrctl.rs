@@ -6,6 +6,9 @@
 //! runtime or feature changes were needed), while `list`/`remove`
 //! operate on `<auth-dir>/<user>/templates.bin` locally.
 
+#[path = "zdrctl/unlock_session.rs"]
+mod unlock_session;
+
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +40,7 @@ fn run() -> i32 {
         "list" => cmd_list(rest),
         "remove" => cmd_remove(rest),
         "test" => cmd_test(rest),
+        "unlock-session" => unlock_session::run(rest),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -62,7 +66,8 @@ fn print_usage() {
          zdrctl enroll-password [--user <name>]  seal a login password to the TPM (run with sudo)\n  \
          zdrctl list [--auth-dir DIR]  per-user template counts and sealed-password presence (run with sudo)\n  \
          zdrctl remove <user> [--auth-dir DIR]   removes templates and any sealed password\n  \
-         zdrctl test <user>            how to test an enrollment"
+         zdrctl test <user>            how to test an enrollment\n  \
+         zdrctl unlock-session         verify your face to unlock the current session (no sudo)"
     );
 }
 
