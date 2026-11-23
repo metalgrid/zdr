@@ -32,6 +32,13 @@ Invariants first, because everything else is plumbing:
 - `Respond` accepts uid 0 (the PAM terminal path) or the exact
   connection that called `RegisterAgent` for that user's uid. Another
   same-user process cannot answer for you.
+- Login greeters: before login no per-user agent can run, so the
+  configured greeter account (`greeter_user`, default `greeter`) may
+  register one greeter connection that answers only requests whose
+  PAM service is in `greeter_services` (default `["greetd"]`), for
+  any target user. A per-user agent always takes precedence for
+  channel choice. The greeter's approval only opens the camera;
+  the face match still decides. Empty user or service list disables it.
 - The `label` (usually the caller's `/proc/self/cmdline`) is display
   text only: length-capped, control-stripped, never parsed.
 
@@ -57,6 +64,7 @@ Methods:
 | `Cancel(id)` | root | drops the request |
 | `EnrollPassword(user, password)` | root | seals to `<auth-dir>/<user>/password.cred` |
 | `HasSealedPassword(user)` | anyone | existence only |
+| `HasTemplates(user)` | root or the greeter uid | enrollment existence only, so a login screen can offer face sign-in only to enrolled users |
 | `BeginEnroll(user)`, `EnrollCapture(id)`, `EnrollCaptureWithPreview(id)`, `FinishEnroll(id)`, `CancelEnroll(id)` | root, or the user themselves after a polkit check (below) | five-capture guided enrollment; the `WithPreview` variant also returns PNG stills of the judged frames |
 | `TemplateInfo()` | any uid (self only) | `(count, mode, has_sealed)` for the caller's own templates |
 | `VerifySelf()` | any uid (self only) | `(matched, reason, best, rgb_png, ir_png)` — one capture against the caller's own templates; never opens a camera when they have none |

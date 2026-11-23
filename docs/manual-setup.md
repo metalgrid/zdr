@@ -90,6 +90,12 @@ The agent is a systemd **user** service (it refuses to run as
 root or as a system service). Enable it once per user:
 `systemctl --user enable --now zdr-agent.service`.
 
+## Unlock a desktop session with `zdrctl`
+
+Set the lock screen's face button command to `zdrctl unlock-session`. Run it as the session user, without `sudo` or arguments. Use an explicit button press, not a lock or wake hook: starting the command gives consent for one camera capture.
+
+The locker must set logind's `LockedHint` and handle its `Unlock` signal. The command uses the inherited `XDG_SESSION_ID`. It checks session ownership, activity, and lock state before capture and again after a match. A failed check or a session change during verification cancels the unlock attempt. The password path does not change. A zero exit status means logind accepted the request; it does not confirm that the locker released the lock.
+
 ## Test before you touch a real service
 
 Keep a root shell (`sudo -s`) open for this whole section.
@@ -168,6 +174,15 @@ auth required pam_unix.so try_first_pass
 Requires a sealed password (`zdrctl enroll-password`). If the login
 password changes later, the stale seal simply fails validation and the
 greeter prompts normally until you re-enroll the password.
+
+Consent at the login screen: no per-user `zdr-agent` runs before
+login, so without help the greeter gets the terminal channel and
+renders `Use face recognition? [y/N]` as a text prompt. A greeter
+with native support (Waylight) instead registers as the daemon's
+greeter agent: set `greeter_user`/`greeter_services` in
+`zdrd.toml` (defaults `greeter`/`["greetd"]`), and that account's
+registered connection may answer consent for greetd requests while
+`quiet` keeps the PAM conversation silent until a password is needed.
 
 ## Troubleshooting
 
